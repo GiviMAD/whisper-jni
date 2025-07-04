@@ -105,6 +105,22 @@ JNIEXPORT jlong JNICALL Java_io_github_givimad_whisperjni_WhisperJNI_fullGetSegm
 
 /*
  * Class:     io_github_givimad_whisperjni_WhisperJNI
+ * Method:    fullNTokens
+ * Signature: (II)I
+ */
+JNIEXPORT jint JNICALL Java_io_github_givimad_whisperjni_WhisperJNI_fullNTokens
+  (JNIEnv *, jobject, jint, jint);
+
+/*
+ * Class:     io_github_givimad_whisperjni_WhisperJNI
+ * Method:    fullGetTokenData
+ * Signature: (III)Lio/github/givimad/whisperjni/WhisperTokenData;
+ */
+JNIEXPORT jobject JNICALL Java_io_github_givimad_whisperjni_WhisperJNI_fullGetTokenData
+  (JNIEnv *, jobject, jint, jint, jint);
+
+/*
+ * Class:     io_github_givimad_whisperjni_WhisperJNI
  * Method:    fullGetSegmentText
  * Signature: (II)Ljava/lang/String;
  */
@@ -126,6 +142,22 @@ JNIEXPORT jlong JNICALL Java_io_github_givimad_whisperjni_WhisperJNI_fullGetSegm
  */
 JNIEXPORT jlong JNICALL Java_io_github_givimad_whisperjni_WhisperJNI_fullGetSegmentTimestamp1FromState
   (JNIEnv *, jobject, jint, jint);
+
+/*
+ * Class:     io_github_givimad_whisperjni_WhisperJNI
+ * Method:    fullNTokensFromState
+ * Signature: (II)I
+ */
+JNIEXPORT jint JNICALL Java_io_github_givimad_whisperjni_WhisperJNI_fullNTokensFromState
+  (JNIEnv *, jobject, jint, jint);
+
+/*
+ * Class:     io_github_givimad_whisperjni_WhisperJNI
+ * Method:    fullGetTokenDataFromState
+ * Signature: (III)Lio/github/givimad/whisperjni/WhisperTokenData;
+ */
+JNIEXPORT jobject JNICALL Java_io_github_givimad_whisperjni_WhisperJNI_fullGetTokenDataFromState
+  (JNIEnv *, jobject, jint, jint, jint);
 
 /*
  * Class:     io_github_givimad_whisperjni_WhisperJNI

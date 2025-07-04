@@ -41,11 +41,19 @@ public class WhisperJNI {
 
     private native long fullGetSegmentTimestamp1(int context, int index);
 
+    private native int fullNTokens(int context, int index);
+
+    private native WhisperTokenData fullGetTokenData(int context, int segmentIndex, int tokenIndex);
+
     private native String fullGetSegmentText(int context, int index);
 
     private native long fullGetSegmentTimestamp0FromState(int state, int index);
 
     private native long fullGetSegmentTimestamp1FromState(int state, int index);
+
+    private native int fullNTokensFromState(int state, int index);
+
+    private native WhisperTokenData fullGetTokenDataFromState(int state, int segmentIndex, int tokenIndex);
 
     private native String fullGetSegmentTextFromState(int state, int index);
 
@@ -261,6 +269,28 @@ public class WhisperJNI {
     }
 
     /**
+     * Gets the number of tokens in the segment.
+     *
+     * @param context a {@link WhisperContext} used to transcribe
+     * @param index the segment index
+     * @return number of tokens in the segment
+     */
+    public int fullNTokens(WhisperContext context, int index) {
+        WhisperJNIPointer.assertAvailable(context);
+        return fullNTokens(context.ref, index);
+    }
+
+    public WhisperTokenData fullGetTokenData(WhisperContext context, int segmentIndex, int tokenIndex) {
+        WhisperJNIPointer.assertAvailable(context);
+        return fullGetTokenData(context.ref, segmentIndex, tokenIndex);
+    }
+
+    public WhisperTokenData fullGetTokenDataFromState(WhisperState state, int segmentIndex, int tokenIndex) {
+        WhisperJNIPointer.assertAvailable(state);
+        return fullGetTokenDataFromState(state.ref, segmentIndex, tokenIndex);
+    }
+
+    /**
      * Gets text segment by index.
      *
      * @param context a {@link WhisperContext} used to transcribe
@@ -294,6 +324,18 @@ public class WhisperJNI {
     public long fullGetSegmentTimestamp1FromState(WhisperState state, int index) {
         WhisperJNIPointer.assertAvailable(state);
         return fullGetSegmentTimestamp1FromState(state.ref, index);
+    }
+
+    /**
+     * Gets the number of tokens in the segment.
+     *
+     * @param state a {@link WhisperState} used to transcribe
+     * @param index the segment index
+     * @return number of tokens in the segment
+     */
+    public int fullNTokensFromState(WhisperState state, int index) {
+        WhisperJNIPointer.assertAvailable(state);
+        return fullNTokensFromState(state.ref, index);
     }
 
     /**
