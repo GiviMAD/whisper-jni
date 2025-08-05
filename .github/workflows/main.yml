@@ -1,10 +1,8 @@
-name: CI
+name: Build and publish
 on:
-  push:
-    tags: [ "v*.*.*", "v*.*.*-*" ]
   workflow_dispatch:
 jobs:
-  download-model:
+  download-models:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
@@ -12,241 +10,312 @@ jobs:
       run: |
         git submodule update --init
         ./download-test-model.sh
-    - name: Artifact debian x86_64
-      uses: actions/upload-artifact@v4
+        ./download-vad-model.sh
+        # Move models together for simpler download
+        mkdir models
+        mv ggml-tiny.bin models/
+        mv ggml-silero-v5.1.2.bin models/
+    - uses: actions/upload-artifact@v4
       with:
-        name: tiny-ggml-model
-        path: ggml-tiny.bin
+        name: test-models
+        path: models/*.bin
         retention-days: 2
 
-  build-lib-debian-x86_64:
-    needs: [download-model]
-    runs-on: ubuntu-latest
+  build-linux:
+    needs: [download-models]
+    strategy:
+      matrix:
+        # arch is used the artifact name
+        include:
+          - platform: ubuntu-24.04-arm
+            arch: arm64
+            vulkan: ON
+          - platform: ubuntu-24.04-arm
+            arch: arm64
+            vulkan: OFF
+          - platform: ubuntu-latest
+            arch: x64
+            vulkan: ON
+          - platform: ubuntu-latest
+            arch: x64
+            vulkan: OFF
+    runs-on: ${{ matrix.platform }}
     steps:
+      # Checkout HAS to come before downloading artifacts, learned that the hard way
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-      - name: Docker Setup Buildx
-        uses: docker/setup-buildx-action@v3
         with:
-          install: true
+          name: test-models
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 22
+          distribution: 'temurin'
+      # Install Glslang because Vulkan doesn't bundle it for Ubuntu
+      - name: Install Vulkan Tools
+        if: matrix.vulkan == 'ON'
+        run: |
+          sudo apt update
+          sudo apt install -y vulkan-tools glslang-tools
+          sudo apt-get install -y libvulkan1 mesa-vulkan-drivers
+          sudo vulkaninfo
+      - name: Build shaderc
+        if: matrix.vulkan == 'ON'
+        run: |
+          # Set up shaderc source directory and build directory
+          SOURCE_DIR=$PWD/shaderc
+          BUILD_DIR=$PWD/shaderc_build
+
+          # Clone shaderc repository
+          git clone https://github.com/google/shaderc $SOURCE_DIR
+          cd $SOURCE_DIR
+          ./utils/git-sync-deps  # This fetches the dependencies
+
+          # Create a separate build directory
+          mkdir $BUILD_DIR
+          cd $BUILD_DIR
+
+          # Build shaderc using CMake and Ninja
+          cmake -GNinja -DCMAKE_BUILD_TYPE=Release $SOURCE_DIR
+          ninja
+
+          # Optionally run tests
+          # ctest
+
+          # Move glslc to a directory in PATH
+          sudo mv glslc/glslc /usr/local/bin/
+      # Differs from the other Vulkan action (jakoch/install-vulkan-sdk-action@v1) because this lets us install Glslang too
+      # I have no idea why this is the case but atp I am embodying the "if it ain't broke don't fix it" mentality
+      # ^ was I wrong? Can we go back to the OG?
+      - name: Prepare Vulkan SDK
+        uses: humbletim/setup-vulkan-sdk@v1.2.1
+        if: matrix.vulkan == 'ON'
+        with:
+          vulkan-query-version: 1.4.304.1
+          vulkan-components: Vulkan-Headers, Vulkan-Loader
+          vulkan-use-cache: true
       - name: Setup project dir
         run: |
-          mv ./tiny-ggml-model/ggml-tiny.bin ./ggml-tiny.bin
-          mkdir -p dist
-      - name: Build native library
-        run: |
-          docker build --build-arg="RUN_TESTS=true" -f dockerfile . -t whisperjni_binary:x86_64 --load
-          docker run --platform=amd64 -v $(pwd)/dist:/out whisperjni_binary:x86_64 bash -c "cp src/main/resources/debian-amd64/* /out/"
-      - name: Artifact debian x86_64
+          git submodule update --init
+          mv ./ggml-silero-v5.1.2.bin ./src/main/resources
+      - name: Build
+        env:
+          VULKAN: ${{ matrix.vulkan }}
+        run: ./build_linux.sh
+      - name: Test
+        run: ./gradlew test
+      - name: Publish test report
+        uses: mikepenz/action-junit-report@v5
+        if: success() || failure()
+        with:
+          report_paths: '**/test-results/**/*.xml'
+      - name: Upload natives
         uses: actions/upload-artifact@v4
         with:
-          name: debian-binary-amd64
-          path: dist/*
+          name: linux-${{ matrix.arch }}-${{ matrix.vulkan }}-natives
+          path: whisperjni-build/*
 
-  build-lib-debian-arm64:
-    needs: [download-model]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-      - name: Docker Setup Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          install: true
-      - name: Setup project dir
-        run: |
-          mv ./tiny-ggml-model/ggml-tiny.bin ./ggml-tiny.bin
-          mkdir -p dist
-      - name: Build native library
-        run: |
-          docker build -f dockerfile . -t whisperjni_binary:arm64 --platform arm64 --load
-          DOCKER_BUILDKIT=1 docker run --platform=arm64 -v $(pwd)/dist:/out whisperjni_binary:arm64 bash -c "cp src/main/resources/debian-arm64/* /out/"
-      - name: Artifact debian arm64
-        uses: actions/upload-artifact@v4
-        with:
-          name: debian-binary-arm64
-          path: dist/*
-
-  build-lib-debian-arm:
-    needs: [download-model]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-      - name: Docker Setup Buildx
-        uses: docker/setup-buildx-action@v3
-        with:
-          install: true
-      - name: Setup project dir
-        run: |
-          mv ./tiny-ggml-model/ggml-tiny.bin ./ggml-tiny.bin
-          mkdir -p dist
-      - name: Build native library
-        run: |
-          docker build -f dockerfile . -t whisperjni_binary:armv7l --platform arm --load
-          DOCKER_BUILDKIT=1 docker run --platform=arm -v $(pwd)/dist:/out whisperjni_binary:armv7l bash -c "cp src/main/resources/debian-armv7l/* /out/"
-      - name: Artifact debian armv7l
-        uses: actions/upload-artifact@v4
-        with:
-          name: debian-binary-armv7l
-          path: dist/*
-
-  build-lib-windows:
-    needs: [download-model]
+  build-windows:
+    needs: [download-models]
     runs-on: windows-latest
+    strategy:
+      matrix:
+        vulkan: [OFF, ON]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-      - uses: actions/setup-java@v3
         with:
-          distribution: 'zulu'
-          java-version: '17'
-      # - name: Set up Maven
-      #   uses: stCarolas/setup-maven@v4.5
-      #   with:
-      #     maven-version: 3.9.2
+          name: test-models
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 22
+          distribution: 'temurin'
+      # Also install Vulkan if we're building for it
+      - name: Install Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        if: matrix.vulkan == 'ON'
+        with:
+          vulkan_version: 1.4.309.0
+          install_runtime: true
+          # Does using cache fuck up installing the runtime??
+          # ^ yes, it seems so
+          # cache: true
       - name: Setup project dir
         run: |
           git submodule update --init
-          mv ./tiny-ggml-model/ggml-tiny.bin ./ggml-tiny.bin
-          mkdir dist
-      - name: Build native library
+          mv ./ggml-silero-v5.1.2.bin ./src/main/resources
+      - name: Build
         shell: powershell
-        run: |
-          .\build_win.ps1
-          # mvn test
-          mv src\main\resources\win-amd64\*.dll .\dist\
-      - name: Artifact windows x86_64
+        env:
+          VULKAN: ${{ matrix.vulkan }}
+        run: .\build_windows.ps1
+      - name: Test
+        run: ./gradlew test
+      - name: Publish test report
+        uses: mikepenz/action-junit-report@v5
+        if: success() || failure()
+        with:
+          report_paths: '**/build/test-results/**/*.xml'
+      - name: Upload natives
         uses: actions/upload-artifact@v4
         with:
-          name: windows-binary-x86_64
-          path: dist/*.dll
+          name: windows-x64-${{ matrix.vulkan }}-natives
+          path: whisperjni-build/*.dll
 
-  build-lib-macos-amd64:
-    needs: [download-model]
-    runs-on: macos-13
+  build-mac:
+    needs: [download-models]
+    strategy:
+      matrix:
+        include:
+        - arch: x64
+          version: macos-13
+          vulkan: ON
+        - arch: x64
+          version: macos-13
+          vulkan: OFF
+        - arch: arm64
+          version: macos-14
+          vulkan: ON
+        - arch: arm64
+          version: macos-14
+          vulkan: OFF
+    # Can't we just build on macos-14 for both?? Need to test
+    runs-on: ${{ matrix.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-      - uses: actions/setup-java@v3
         with:
-          distribution: 'zulu'
-          java-version: '17'
-      # - name: Set up Maven
-      #   uses: stCarolas/setup-maven@v4.5
-      #   with:
-      #     maven-version: 3.9.2
+          name: test-models
+      - uses: actions/setup-java@v4
+        with:
+          java-version: 22
+          distribution: 'temurin'
+      - name: Install Vulkan SDK
+        uses: humbletim/setup-vulkan-sdk@v1.2.1
+        if: matrix.vulkan == 'ON'
+        with:
+          vulkan-query-version: latest
+          vulkan-components: Vulkan-Headers, Vulkan-Loader
+          vulkan-use-cache: true
+      - name: Install shaderc
+        if: matrix.vulkan == 'ON'
+        # This envelops glslc
+        run: brew install shaderc
       - name: Setup project dir
         run: |
-          export DYLD_LIBRARY_PATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/
-          mkdir -p dist
-          mkdir -p dist_arm64
           git submodule update --init
-          mv ./tiny-ggml-model/ggml-tiny.bin ./ggml-tiny.bin
-      - name: Build binary
+          mv ./ggml-silero-v5.1.2.bin ./src/main/resources
+      - name: Build
+        env:
+          VULKAN: ${{ matrix.vulkan }}
         run: |
           export DYLD_LIBRARY_PATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/
-          ./build_macos.sh amd64
-          # mvn test
-          mv src/main/resources/macos-amd64/*.dylib dist/
-      - name: Artifact macos amd64
+          # Just in case
+          chmod +x ./build_mac.sh
+          ./build_mac.sh ${{ matrix.arch }}
+        # Apparently gradlew isn't executable by default
+      - name: Test
+        run: |
+          chmod +x ./gradlew
+          ./gradlew test
+      - name: Publish test report
+        uses: mikepenz/action-junit-report@v5
+        if: success() || failure()
+        with:
+          report_paths: '**/build/test-results/**/*.xml'
+      - name: Artifact macos x64
         uses: actions/upload-artifact@v4
         with:
-          name: macos-binary-amd64
-          path: dist/*.dylib
-  
-  build-lib-macos-arm64:
-    needs: [download-model]
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-      - uses: actions/setup-java@v3
-        with:
-          distribution: 'zulu'
-          java-version: '17'
-      # - name: Set up Maven
-      #   uses: stCarolas/setup-maven@v4.5
-      #   with:
-      #     maven-version: 3.9.2
-      - name: Setup project dir
-        run: |
-          export DYLD_LIBRARY_PATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/
-          mkdir -p dist
-          mkdir -p dist_arm64
-          git submodule update --init
-          mv ./tiny-ggml-model/ggml-tiny.bin ./ggml-tiny.bin
-      - name: Build binary
-        run: |
-          export DYLD_LIBRARY_PATH=/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/
-          ./build_macos.sh arm64
-          # mvn test
-          mv src/main/resources/macos-arm64/*.dylib dist_arm64/
-      - name: Artifact macos arm64
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-binary-arm64
-          path: dist_arm64/*.dylib
+          name: mac-${{ matrix.arch }}-${{ matrix.vulkan }}-natives
+          path: whisperjni-build/*.dylib
 
-  deploy:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [build-lib-debian-x86_64,build-lib-debian-arm,build-lib-debian-arm64,build-lib-windows,build-lib-macos-amd64, build-lib-macos-arm64]
+  publish:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    needs: [download-models, build-linux, build-windows, build-mac]
     steps:
     - uses: actions/checkout@v4
     - uses: actions/download-artifact@v4
-    - name: check tree
+      with:
+        # Put everything into /natives
+        path: natives
+        pattern: "*-natives"
+    # We still need the silero model
+    - uses: actions/download-artifact@v4
+      with:
+        name: test-models
+    - uses: actions/setup-java@v4
+      with:
+        java-version: 22
+        distribution: 'temurin'
+    - name: Check tree
       run: ls -R
-    - name: setup resources
+    - name: Prepare artifacts
       run: |
-        mv ./debian-binary-amd64/*.so ./src/main/resources/debian-amd64/
-        mv ./debian-binary-arm64/*.so ./src/main/resources/debian-arm64/
-        mv ./debian-binary-armv7l/*.so ./src/main/resources/debian-armv7l/
-        mv ./debian-binary-amd64/*.so.* ./src/main/resources/debian-amd64/
-        mv ./debian-binary-arm64/*.so.* ./src/main/resources/debian-arm64/
-        mv ./debian-binary-armv7l/*.so.* ./src/main/resources/debian-armv7l/
-        mv ./windows-binary-x86_64/*.dll ./src/main/resources/win-amd64/
-        mv ./macos-binary-amd64/*.dylib ./src/main/resources/macos-amd64/
-        mv ./macos-binary-arm64/*.dylib ./src/main/resources/macos-arm64/
-    - name: Set up Maven Central Repository
-      uses: actions/setup-java@v4
-      with:
-        java-version: 17
-        distribution: 'zulu'
-        server-id: sonatype-nexus-staging
-        server-username: MAVEN_USERNAME
-        server-password: MAVEN_CENTRAL_TOKEN
-        gpg-private-key: ${{ secrets.MAVEN_GPG_PRIVATE_KEY }}
-        gpg-passphrase: MAVEN_GPG_PASSPHRASE
-    - name: Deploy with Maven
-      id: deploy
-      run: |
-        mvn -B clean deploy -DskipTests -Pci-cd
-        VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
-        WHISPER_VERSION=$(echo "${VERSION%%"-"*}")
-        echo "VERSION=$VERSION" >> $GITHUB_OUTPUT
-        echo "WHISPER_VERSION=$WHISPER_VERSION" >> $GITHUB_OUTPUT
+        echo "Moving VAD model"
+        mv ./ggml-silero-v5.1.2.bin ./src/main/resources
+        # Now prepare the natives
+        echo "Renaming native folders to prod names"
+        for native_folder in natives/*/; do
+            # Get the base name of the native folder
+            original_name=$(basename "$native_folder")
+            native_folder_name="$original_name"
+
+            # Rename the native folder based on the suffix
+            if [[ "$native_folder_name" == *"-ON-natives" ]]; then
+                native_folder_name="${native_folder_name/-ON-natives/-vulkan-natives}"
+            elif [[ "$native_folder_name" == *"-OFF-natives" ]]; then
+                native_folder_name="${native_folder_name/-OFF-natives/-natives}"
+            else
+                echo "Not renaming $original_name"
+                continue
+            fi
+
+            mv "natives/${original_name}" "natives/${native_folder_name}"
+        done
+
+        echo "Flooding resources with default CPU natives"
+        for resource_folder in src/main/resources/*/; do
+            # Get the base folder name (instead of full path)
+            folder_name=$(basename "$resource_folder")
+
+            # Find the matching built natives folder
+            for native_folder in natives/*/; do
+                # Only copy if this native folder EXACTLY matches (excluding -natives)
+                # This is to make sure only the CPU natives are bundled, not Vulkan
+                native_basename=$(basename "$native_folder")
+                if [[ "${native_basename%-natives}" == "$folder_name" ]]; then
+                    echo "Copying from $native_folder to $resource_folder"
+                    # Copy contents from the renamed native folder into the resource folder
+                    cp -r "$native_folder"/* "$resource_folder"/
+                    # Remove .gitkeep (and other hidden files but there shouldn't be anymore)
+                    find "$resource_folder" -type f -name '.*' -exec rm -f {} \;
+                fi
+            done
+        done
+    - name: Build
+      # We already built and tested for this platform so we're not testing again
+      run: ./gradlew clean build publish --stacktrace -x test
+    - name: Publish to maven central
+      run: ./gradlew jreleaserDeploy --stacktrace
       env:
-        MAVEN_USERNAME: ${{ secrets.OSSRH_USERNAME }}
-        MAVEN_CENTRAL_TOKEN: ${{ secrets.OSSRH_TOKEN }}
-        MAVEN_GPG_PASSPHRASE: ${{ secrets.MAVEN_GPG_PASSPHRASE }}
-    - name: Release
-      uses: softprops/action-gh-release@v1
-      id: create_release
+        JRELEASER_MAVENCENTRAL_STAGE: UPLOAD # why the hell doesn't publish work
+        JRELEASER_MAVENCENTRAL_USERNAME: ${{ secrets.JRELEASER_MAVENCENTRAL_USERNAME }}
+        JRELEASER_MAVENCENTRAL_PASSWORD: ${{ secrets.JRELEASER_MAVENCENTRAL_PASSWORD }}
+        JRELEASER_GPG_PASSPHRASE: ${{ secrets.JRELEASER_GPG_PASSPHRASE }}
+        JRELEASER_GPG_PUBLIC_KEY: ${{ secrets.JRELEASER_GPG_PUBLIC_KEY }}
+        JRELEASER_GPG_SECRET_KEY: ${{ secrets.JRELEASER_GPG_SECRET_KEY }}
+    - name: Create release
+      run: |
+        cd natives
+        # Zip everything in the same dir
+        for dir in */; do
+          echo "Zipping $dir"
+          zip -rj "${dir%/}.zip" "$dir"
+        done
+    - uses: softprops/action-gh-release@v2
       with:
-        tag_name: whisper_jni_${{ steps.deploy.outputs.VERSION }}
-        name: WhisperJNI v${{ steps.deploy.outputs.VERSION }}
-        draft: false
-        prerelease: false
-        generate_release_notes: false
-        body: A JNI wrapper over whisper.cpp v${{ steps.deploy.outputs.WHISPER_VERSION }}
+        draft: true
+        generate_release_notes: true
         files: |
-          target/whisper-jni-${{ steps.deploy.outputs.VERSION }}.jar
+          natives/*.zip
       env:
-        GITHUB_TOKEN: ${{ github.token }}
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

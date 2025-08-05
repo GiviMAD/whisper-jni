@@ -1,4 +1,9 @@
+# WhisperJNI build stuff
+tmp-build/
+whisperjni-build/
+
 target/
+bin/
 !.mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/
@@ -7,11 +12,15 @@ src/main/resources/**/*.so.*
 src/main/resources/**/*.dylib
 src/main/resources/**/*.dll
 ggml-*.bin
+
 ### IntelliJ IDEA ###
 .idea
 *.iws
 *.iml
 *.ipr
+
+### JVM crashes ###
+*.log
 
 ### Eclipse ###
 .apt_generated
@@ -37,3 +46,4 @@ build/
 
 ### Mac OS ###
 .DS_Store
+/.gradle/
