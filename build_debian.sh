@@ -22,7 +22,7 @@ case $AARCH in
     ;;
   arm64)
     LIB_VARIANT="+fp16" CMAKE_CFLAGS="-march=armv8.2-a+fp16" build_lib
-    ADD_WRAPPER=true LIB_VARIANT="+crc" CMAKE_CFLAGS="-march=armv8.1-a+crc" build_lib
+    ADD_WRAPPER=true CMAKE_CFLAGS="-march=armv8-a+crc" build_lib
     ;;
   armhf|armv7l)
     AARCH=armv7l
